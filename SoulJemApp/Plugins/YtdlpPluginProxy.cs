@@ -30,8 +30,10 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
     private readonly YtdlpLogger _logger;
     private readonly AsyncLocal<ScopedAttemptHost?> _currentAttemptHost = new();
     private readonly CancellationTokenSource _shutdownCts = new();
+    private readonly Lazy<Task> _offlineInitialization;
     private readonly object _stateLock = new();
 
+    private long _operationSeq;
     private ProxyLifecycleState _state = ProxyLifecycleState.Running;
     private int _activeOperations;
     private TaskCompletionSource<bool>? _drainTcs;
@@ -46,6 +48,7 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
     public YtdlpLogger Logger => _logger;
     internal YtdlpPluginLoader Loader => _pluginLoader;
     internal YtdlpBinaryManager BinaryManager => _binaryManager;
+    internal YtdlpProcessRunner ProcessRunner => _processRunner;
 
     public YtdlpPluginProxy(
         string userDataRoot,
@@ -73,16 +76,22 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
         _binaryManager = new YtdlpBinaryManager(binOpts, _processRunner, _logger);
         var hostBridge = new AmbientPluginHostBridge(this);
         _pluginLoader = new YtdlpPluginLoader(loadOpts, hostBridge, _logger);
+        _offlineInitialization = new Lazy<Task>(
+            () => Task.Run(() => InitializeOfflineCoreAsync(_shutdownCts.Token)),
+            LazyThreadSafetyMode.ExecutionAndPublication);
+    }
+
+    private async Task InitializeOfflineCoreAsync(CancellationToken ct)
+    {
+        await _binaryManager.InitializeLocalOfflineAsync(ct).ConfigureAwait(false);
+        await _pluginLoader.InitializeFromDiskAsync(ct).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Inizializzazione esclusivamente locale/offline al boot (Gate A01).
+    /// Barriera single-flight offline-safe al boot (Gate A01 / SEARCH-FIX01).
     /// </summary>
-    public async Task InitializeOfflineAsync(CancellationToken cancellationToken = default)
-    {
-        await _binaryManager.InitializeLocalOfflineAsync(cancellationToken).ConfigureAwait(false);
-        await _pluginLoader.InitializeFromDiskAsync(cancellationToken).ConfigureAwait(false);
-    }
+    public Task InitializeOfflineAsync(CancellationToken cancellationToken = default)
+        => _offlineInitialization.Value.WaitAsync(cancellationToken);
 
     public Task<YtdlpResult<IReadOnlyList<YtdlpSearchResult>>> SearchAsync(
         string query,
@@ -96,7 +105,8 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
                 .Select(i => new YtdlpSearchResult(i.Title, i.Url, i.Duration, i.ThumbnailUrl))
                 .ToArray(),
             progress: progress,
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken,
+            searchMeta: (query?.Trim().Length ?? 0, Math.Clamp(maxResults, 1, 50)));
 
     public Task<YtdlpResult<string>> GetTitleFromUrlAsync(
         string url,
@@ -152,6 +162,8 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
         try
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownCts.Token);
+            await InitializeOfflineAsync(linked.Token).ConfigureAwait(false);
+            linked.Token.ThrowIfCancellationRequested();
             _logger.Info("SOULJEM", force ? "Aggiornamento manuale yt-dlp/Deno richiesto." : "Verifica aggiornamento yt-dlp/Deno richiesta.");
             var res = await _binaryManager.EnsureOrUpdateAsync(force, failedGeneration: null, progress, linked.Token).ConfigureAwait(false);
             if (res.Success)
@@ -176,6 +188,8 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
         try
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownCts.Token);
+            await InitializeOfflineAsync(linked.Token).ConfigureAwait(false);
+            linked.Token.ThrowIfCancellationRequested();
             return await _pluginLoader.ImportPluginAsync(pluginStream, linked.Token).ConfigureAwait(false);
         }
         finally
@@ -201,7 +215,8 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
         Func<IYtdlpPlugin, IProgress<YtdlpProgress>?, CancellationToken, Task<YtdlpResult<T>>> invokePlugin,
         Func<T, T> materialize,
         IProgress<YtdlpProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        (int QueryLength, int MaxResults)? searchMeta = null)
         where T : class
     {
         if (!TryEnterOperation())
@@ -211,6 +226,7 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
         var ct = linkedCts.Token;
 
         int attemptSequence = 0;
+        long opId = Interlocked.Increment(ref _operationSeq);
 
         IProgress<YtdlpProgress>? CreateFencedProgress(int myAttempt)
         {
@@ -222,6 +238,8 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
         PluginLease? pluginLease = null;
         try
         {
+            await InitializeOfflineAsync(ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
             pluginLease = _pluginLoader.AcquireLease();
 
             // 1. Acquisizione toolchain iniziale (se manca al primo avvio, installa prima del tentativo 1)
@@ -254,12 +272,8 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
             long firstAttemptGen = acquire1.Lease.Toolchain.Generation;
             int attempt1Id = Interlocked.Increment(ref attemptSequence);
             var (result1, structuralFault1) = await RunSingleAttemptAsync(
-                pluginLease,
-                acquire1.Lease,
-                invokePlugin,
-                materialize,
-                CreateFencedProgress(attempt1Id),
-                ct).ConfigureAwait(false);
+                pluginLease, acquire1.Lease, invokePlugin, materialize,
+                CreateFencedProgress(attempt1Id), ct, opId, attempt1Id, searchMeta).ConfigureAwait(false);
 
             if (result1.Success)
             {
@@ -283,12 +297,8 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
                     int attemptFallbackId = Interlocked.Increment(ref attemptSequence);
                     progress?.Report(new YtdlpProgress(YtdlpStage.Retrying, 0, "Nuovo tentativo con plugin integrato..."));
                     var (fallbackRes, _) = await RunSingleAttemptAsync(
-                        pluginLease,
-                        fallbackAcquire.Lease,
-                        invokePlugin,
-                        materialize,
-                        CreateFencedProgress(attemptFallbackId),
-                        ct).ConfigureAwait(false);
+                        pluginLease, fallbackAcquire.Lease, invokePlugin, materialize,
+                        CreateFencedProgress(attemptFallbackId), ct, opId, attemptFallbackId, searchMeta).ConfigureAwait(false);
 
                     progress?.Report(new YtdlpProgress(
                         fallbackRes.Success ? YtdlpStage.Completed : YtdlpStage.Failed,
@@ -327,12 +337,8 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
             progress?.Report(new YtdlpProgress(YtdlpStage.Retrying, 0, "Nuovo tentativo dopo aggiornamento..."));
 
             var (result2, _) = await RunSingleAttemptAsync(
-                pluginLease,
-                acquire2.Lease,
-                invokePlugin,
-                materialize,
-                CreateFencedProgress(attempt2Id),
-                ct).ConfigureAwait(false);
+                pluginLease, acquire2.Lease, invokePlugin, materialize,
+                CreateFencedProgress(attempt2Id), ct, opId, attempt2Id, searchMeta).ConfigureAwait(false);
 
             if (result2.Success)
             {
@@ -361,12 +367,28 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
         Func<IYtdlpPlugin, IProgress<YtdlpProgress>?, CancellationToken, Task<YtdlpResult<T>>> invokePlugin,
         Func<T, T> materialize,
         IProgress<YtdlpProgress>? attemptProgress,
-        CancellationToken ct)
+        CancellationToken ct,
+        long opId,
+        int attemptNo,
+        (int QueryLength, int MaxResults)? searchMeta)
         where T : class
     {
         using (toolchainLease)
         {
-            var scopedHost = new ScopedAttemptHost(this, toolchainLease.Toolchain);
+            var sw = Stopwatch.StartNew();
+            Action<int, bool, int, int>? onMetrics = searchMeta.HasValue
+                ? (exit, to, outL, errL) => _logger.Info("PROCESS",
+                    $"operation={opId} attempt={attemptNo} exit={exit} timeout={to.ToString().ToLowerInvariant()} stdoutLines={outL} stderrLines={errL}")
+                : null;
+
+            if (searchMeta.HasValue)
+            {
+                var tc = toolchainLease.Toolchain;
+                _logger.Info("SEARCH",
+                    $"BEGIN operation={opId} attempt={attemptNo} plugin={pluginLease.PluginVersion} pluginGen={pluginLease.GenerationId} toolchainGen={tc.Generation} js={tc.JsRuntimeName} queryLength={searchMeta.Value.QueryLength} maxResults={searchMeta.Value.MaxResults}");
+            }
+
+            var scopedHost = new ScopedAttemptHost(this, toolchainLease.Toolchain, onMetrics);
             var previousHost = _currentAttemptHost.Value;
             _currentAttemptHost.Value = scopedHost;
 
@@ -391,6 +413,8 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
                             StructuralFault: false);
                     }
 
+                    if (searchMeta.HasValue && hostValue is IReadOnlyList<YtdlpSearchResult> list)
+                        _logger.Info("SEARCH", $"END operation={opId} attempt={attemptNo} success=true jsonValid=true entries={list.Count} elapsedMs={sw.ElapsedMilliseconds}");
                     return (new YtdlpResult<T>(hostValue, null), StructuralFault: false);
                 }
 
@@ -398,6 +422,9 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
                 var neutralErr = raw.Error is not null
                     ? new YtdlpError(raw.Error.Code, raw.Error.Message, raw.Error.ExitCode, YtdlpLogger.Redact(raw.Error.Diagnostic))
                     : new YtdlpError(YtdlpErrorCode.PluginFailure, "Errore non specificato dal plugin.");
+
+                if (searchMeta.HasValue)
+                    _logger.Warn("SEARCH", $"END operation={opId} attempt={attemptNo} success=false error={neutralErr.Code} elapsedMs={sw.ElapsedMilliseconds} detail={neutralErr.Message}");
 
                 bool isStruct = neutralErr.Code is YtdlpErrorCode.PluginFailure or YtdlpErrorCode.PluginIncompatible;
                 return (new YtdlpResult<T>(null, neutralErr), StructuralFault: isStruct);
@@ -410,6 +437,14 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
             {
                 return (
                     new YtdlpResult<T>(null, new YtdlpError(YtdlpErrorCode.BinaryInvalid, startEx.Message, startEx.NativeErrorCode)),
+                    StructuralFault: false);
+            }
+            catch (YtdlpProcessStreamException streamEx)
+            {
+                if (searchMeta.HasValue)
+                    _logger.Warn("SEARCH", $"END operation={opId} attempt={attemptNo} success=false error={streamEx.ErrorCode} elapsedMs={sw.ElapsedMilliseconds} detail={streamEx.Message}");
+                return (
+                    new YtdlpResult<T>(null, new YtdlpError(streamEx.ErrorCode, streamEx.Message)),
                     StructuralFault: false);
             }
             catch (YtdlpCallbackFaultException cbEx)
@@ -504,6 +539,14 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
                 }
             }
 
+            if (_offlineInitialization.IsValueCreated)
+            {
+                try { await _offlineInitialization.Value.WaitAsync(Remaining()).ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                catch (TimeoutException) { _logger.Warn("SHUTDOWN", "Timeout chiusura init offline."); }
+                catch (Exception ex) { _logger.Warn("SHUTDOWN", $"Init offline chiusa con avviso: {ex.Message}"); }
+            }
+
             await _pluginLoader.DisposeAsync(Remaining()).ConfigureAwait(false);
             _binaryManager.Dispose();
             _shutdownCts.Dispose();
@@ -557,15 +600,17 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
         private readonly YtdlpPluginProxy _proxy;
         private readonly YtdlpToolchain _toolchain;
         private readonly string[] _allowedExecutables;
+        private readonly Action<int, bool, int, int>? _onMetrics;
         private int _invalidated;
 
         public string DefaultDownloadFolder => _proxy.DefaultDownloadFolder;
         public string JobsStagingRootFolder => _proxy.JobsStagingRootFolder;
 
-        public ScopedAttemptHost(YtdlpPluginProxy proxy, YtdlpToolchain toolchain)
+        public ScopedAttemptHost(YtdlpPluginProxy proxy, YtdlpToolchain toolchain, Action<int, bool, int, int>? onMetrics = null)
         {
             _proxy = proxy;
             _toolchain = toolchain;
+            _onMetrics = onMetrics;
 
             var allowed = new List<string> { toolchain.YtdlpPath };
             if (!string.IsNullOrWhiteSpace(toolchain.FfmpegDirectory))
@@ -600,7 +645,8 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
                 _allowedExecutables,
                 onStdOutLine,
                 onStdErrLine,
-                cancellationToken);
+                cancellationToken,
+                _onMetrics);
         }
     }
 

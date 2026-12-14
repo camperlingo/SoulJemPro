@@ -52,7 +52,7 @@ public sealed class YtdlpPlugin : IYtdlpPlugin
     private readonly IYtdlpPluginHost _host;
 
     public int ContractVersion => 1;
-    public string PluginVersion => "5.6.0-builtin";
+    public string PluginVersion => "5.6.1-builtin";
 
     public YtdlpPlugin(IYtdlpPluginHost host)
     {
@@ -60,6 +60,8 @@ public sealed class YtdlpPlugin : IYtdlpPlugin
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    private static readonly Regex VideoIdRegex = new(@"^[A-Za-z0-9_-]{11}$", RegexOptions.Compiled);
 
     public async Task<YtdlpResult<IReadOnlyList<YtdlpSearchResult>>> SearchAsync(
         string query,
@@ -73,60 +75,105 @@ public sealed class YtdlpPlugin : IYtdlpPlugin
         int clampedMax = Math.Clamp(maxResults, 1, 50);
         var tc = _host.GetToolchainSnapshot();
         var args = BuildBaseArgs(tc);
-        args.Add("--no-playlist");
         args.Add("--flat-playlist");
-        args.Add("--dump-json");
-        args.Add("--no-warnings");
+        args.Add("--dump-single-json");
+        args.Add("--simulate");
+        args.Add("--color");
+        args.Add("never");
+        args.Add("--");
         args.Add($"ytsearch{clampedMax}:{query.Trim()}");
 
         progress?.Report(new YtdlpProgress(YtdlpStage.Searching, null, "Ricerca su YouTube..."));
 
         var items = new List<YtdlpSearchResult>();
-        var itemsLock = new object();
+        bool receivedDocument = false;
+        string? protocolError = null;
 
         var req = new YtdlpProcessRequest(tc.YtdlpPath, args, Timeout: TimeSpan.FromSeconds(60));
         var res = await _host.RunProcessAsync(
             req,
             onStdOutLine: line =>
             {
-                if (string.IsNullOrWhiteSpace(line) || !line.TrimStart().StartsWith('{'))
+                if (string.IsNullOrWhiteSpace(line))
                     return;
+
+                if (receivedDocument)
+                {
+                    protocolError = "Ricevuti documenti JSON multipli.";
+                    return;
+                }
 
                 try
                 {
                     using var doc = JsonDocument.Parse(line);
                     var root = doc.RootElement;
-                    string title = GetString(root, "title") ?? "Senza titolo";
-                    string url = GetString(root, "webpage_url") ?? GetString(root, "url") ?? string.Empty;
-                    if (!string.IsNullOrEmpty(url) && !url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-                        url = $"https://www.youtube.com/watch?v={url}";
-
-                    string duration = GetString(root, "duration_string") ?? FormatDuration(root);
-                    string thumb = ExtractBestThumbnail(root);
-
-                    if (!string.IsNullOrEmpty(url))
+                    if (root.ValueKind != JsonValueKind.Object ||
+                        !root.TryGetProperty("entries", out var entries) ||
+                        entries.ValueKind != JsonValueKind.Array)
                     {
-                        lock (itemsLock)
+                        protocolError = "Risposta ricerca priva di entries valide.";
+                        return;
+                    }
+
+                    receivedDocument = true;
+
+                    foreach (var entry in entries.EnumerateArray())
+                    {
+                        if (entry.ValueKind != JsonValueKind.Object)
                         {
-                            items.Add(new YtdlpSearchResult(title, url, duration, thumb));
+                            protocolError = "Elemento ricerca non valido.";
+                            continue;
                         }
+
+                        string title = GetString(entry, "title") ?? "Senza titolo";
+                        string? url = GetString(entry, "webpage_url");
+                        if (string.IsNullOrWhiteSpace(url)) url = GetString(entry, "url");
+                        if (string.IsNullOrWhiteSpace(url)) url = GetString(entry, "id");
+
+                        if (string.IsNullOrWhiteSpace(url))
+                        {
+                            protocolError = "Risultato privo di URL o ID.";
+                            continue;
+                        }
+
+                        if (!IsValidHttpUrl(url))
+                        {
+                            if (!VideoIdRegex.IsMatch(url))
+                            {
+                                protocolError = "Identificativo video non valido.";
+                                continue;
+                            }
+                            url = $"https://www.youtube.com/watch?v={url}";
+                        }
+
+                        string duration = GetString(entry, "duration_string") ?? FormatDuration(entry);
+                        string thumb = ExtractBestThumbnail(entry);
+
+                        if (items.Count < clampedMax)
+                            items.Add(new YtdlpSearchResult(title, url, duration, thumb));
                     }
                 }
-                catch
+                catch (JsonException)
                 {
-                    // Ignora righe non JSON o parziali
+                    protocolError = "Documento JSON malformato o incompleto.";
                 }
             },
             cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (res.TimedOut)
             return Fail<IReadOnlyList<YtdlpSearchResult>>(YtdlpErrorCode.Timeout, "Ricerca YouTube scaduta (timeout).", res.ExitCode, res.StdErrTail);
 
         if (res.ExitCode != 0)
-        {
-            var err = ClassifyProcessError(res.ExitCode, res.StdErrTail, res.StdOutTail);
-            return new YtdlpResult<IReadOnlyList<YtdlpSearchResult>>(null, err);
-        }
+            return new YtdlpResult<IReadOnlyList<YtdlpSearchResult>>(null, ClassifyProcessError(res.ExitCode, res.StdErrTail, res.StdOutTail));
+
+        if (protocolError is not null || !receivedDocument)
+            return Fail<IReadOnlyList<YtdlpSearchResult>>(
+                YtdlpErrorCode.OutputMissing,
+                protocolError ?? "yt-dlp non ha restituito una risposta JSON.",
+                res.ExitCode,
+                res.StdErrTail);
 
         return new YtdlpResult<IReadOnlyList<YtdlpSearchResult>>(items.ToArray(), null);
     }

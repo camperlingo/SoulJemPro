@@ -33,11 +33,9 @@ public partial class App : Application
                 "SoulJem_v5");
 
             _ytdlpProxy = new YtdlpPluginProxy(userRoot);
-            _ = Task.Run(async () =>
-            {
-                try { await _ytdlpProxy.InitializeOfflineAsync().ConfigureAwait(false); }
-                catch (Exception ex) { _ytdlpProxy.Logger.Warn("BOOT", $"Init offline YouTube: {ex.Message}"); }
-            });
+            _ = _ytdlpProxy.InitializeOfflineAsync().ContinueWith(
+                t => _ytdlpProxy.Logger.Warn("BOOT", $"Init offline YouTube: {t.Exception?.GetBaseException().Message}"),
+                TaskContinuationOptions.OnlyOnFaulted);
 
             _mainWindow = new MainWindow(_ytdlpProxy)
             {

@@ -37,7 +37,7 @@ public sealed class PluginHotSwapTests
         await proxy.InitializeOfflineAsync();
 
         Assert.False(proxy.IsExternalPluginActive);
-        Assert.Equal("5.6.0-builtin", proxy.PluginVersion);
+        Assert.Equal("5.6.1-builtin", proxy.PluginVersion);
     }
 
     [Fact]
@@ -53,7 +53,7 @@ public sealed class PluginHotSwapTests
         await proxy.InitializeOfflineAsync();
 
         Assert.False(proxy.IsExternalPluginActive);
-        Assert.Equal("5.6.0-builtin", proxy.PluginVersion);
+        Assert.Equal("5.6.1-builtin", proxy.PluginVersion);
     }
 
     [Fact]
@@ -90,7 +90,7 @@ public sealed class PluginHotSwapTests
 
             Assert.True(importRes.Success, importRes.Error?.Message);
             Assert.True(proxy1.IsExternalPluginActive);
-            Assert.Equal("5.6.0-ext", proxy1.PluginVersion);
+            Assert.Equal("5.6.1-ext", proxy1.PluginVersion);
 
             // Esegue davvero una ricerca con la DLL esterna appena caricata senza riavvio
             await proxy1.UpdateYtdlpAsync(force: true);
@@ -104,7 +104,7 @@ public sealed class PluginHotSwapTests
         {
             await proxy2.InitializeOfflineAsync();
             Assert.True(proxy2.IsExternalPluginActive);
-            Assert.Equal("5.6.0-ext", proxy2.PluginVersion);
+            Assert.Equal("5.6.1-ext", proxy2.PluginVersion);
         }
     }
 
@@ -154,7 +154,7 @@ public sealed class PluginHotSwapTests
         }
 
         Assert.True(proxy.IsExternalPluginActive);
-        Assert.Equal("5.6.0-ext", proxy.PluginVersion);
+        Assert.Equal("5.6.1-ext", proxy.PluginVersion);
     }
 
     [Fact]

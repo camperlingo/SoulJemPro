@@ -27,6 +27,13 @@ public sealed class YtdlpCallbackFaultException : Exception
     public YtdlpCallbackFaultException(string message) : base(message) { }
 }
 
+public sealed class YtdlpProcessStreamException : Exception
+{
+    public YtdlpErrorCode ErrorCode { get; }
+    public YtdlpProcessStreamException(YtdlpErrorCode errorCode, string message, Exception? inner = null)
+        : base(message, inner) => ErrorCode = errorCode;
+}
+
 /// <summary>
 /// Process runner centralizzato dell'host (Sigillo API-01 / §8).
 /// Garantisce ArgumentList, allowlist eseguibili, drain concorrente bounded di stdout/stderr,
@@ -35,6 +42,7 @@ public sealed class YtdlpCallbackFaultException : Exception
 public sealed class YtdlpProcessRunner
 {
     public const int MaxLineChars = 16 * 1024;
+    public const int MaxJsonLineChars = 8 * 1024 * 1024;
     public const int MaxTailChars = 32 * 1024;
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan MaxAllowedTimeout = TimeSpan.FromMinutes(60);
@@ -54,14 +62,17 @@ public sealed class YtdlpProcessRunner
     };
 
     private readonly YtdlpLogger _logger;
+    private readonly int _maxJsonLineChars;
     private readonly ConcurrentDictionary<int, Process> _activeProcesses = new();
     private volatile bool _isShuttingDown;
 
+    internal Func<TextReader, TextReader>? TestStdOutInterceptor { get; set; }
     public int ActiveProcessCount => _activeProcesses.Count;
 
-    public YtdlpProcessRunner(YtdlpLogger logger)
+    public YtdlpProcessRunner(YtdlpLogger logger, int maxJsonLineChars = MaxJsonLineChars)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _maxJsonLineChars = maxJsonLineChars > 0 ? maxJsonLineChars : MaxJsonLineChars;
     }
 
     public Task<YtdlpProcessResult> RunInternalAsync(
@@ -76,12 +87,13 @@ public sealed class YtdlpProcessRunner
         IReadOnlyCollection<string> allowedExecutables,
         Action<string>? onStdOutLine = null,
         Action<string>? onStdErrLine = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<int, bool, int, int>? onMetrics = null)
     {
         if (allowedExecutables is null || allowedExecutables.Count == 0)
             throw new InvalidOperationException("Nessun eseguibile autorizzato nella toolchain del tentativo.");
 
-        return RunCoreAsync(request, allowedExecutables, onStdOutLine, onStdErrLine, cancellationToken);
+        return RunCoreAsync(request, allowedExecutables, onStdOutLine, onStdErrLine, cancellationToken, onMetrics);
     }
 
     private async Task<YtdlpProcessResult> RunCoreAsync(
@@ -89,7 +101,8 @@ public sealed class YtdlpProcessRunner
         IReadOnlyCollection<string>? allowedExecutables,
         Action<string>? onStdOutLine,
         Action<string>? onStdErrLine,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<int, bool, int, int>? onMetrics = null)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -249,12 +262,40 @@ public sealed class YtdlpProcessRunner
 
         var outTail = new BoundedStringTail(MaxTailChars);
         var errTail = new BoundedStringTail(MaxTailChars);
-
-        Task outTask = DrainReaderAsync(process.StandardOutput, outTail, line => SafeInvoke(onStdOutLine, line));
-        Task errTask = DrainReaderAsync(process.StandardError, errTail, line => SafeInvoke(onStdErrLine, line));
-
+        bool expectsSingleJson = copiedArgs.Contains("--dump-single-json");
+        int stdoutLimit = expectsSingleJson ? _maxJsonLineChars : MaxLineChars;
+        int outLines = 0, errLines = 0;
+        YtdlpErrorCode streamErrCode = YtdlpErrorCode.OutputMissing;
+        string? streamErrMsg = null;
         bool timedOut = false;
         bool userCancelled = false;
+
+        bool IsExpectedStop()
+        {
+            if (cancellationToken.IsCancellationRequested || timeoutCts.IsCancellationRequested)
+                return true;
+            lock (callbackStateLock) return callbacksClosed;
+        }
+
+        void RecordStreamFault(YtdlpErrorCode code, string msg)
+        {
+            lock (callbackStateLock)
+            {
+                callbacksClosed = true;
+                if (streamErrMsg is null) { streamErrCode = code; streamErrMsg = msg; }
+            }
+            TryKillProcessTree(process);
+        }
+
+        TextReader outReader = (allowedExecutables is not null && TestStdOutInterceptor is not null)
+            ? TestStdOutInterceptor(process.StandardOutput) : process.StandardOutput;
+
+        Task outTask = DrainReaderAsync(outReader, outTail, stdoutLimit, expectsSingleJson, "stdout",
+            line => SafeInvoke(onStdOutLine, line), IsExpectedStop, RecordStreamFault,
+            () => Interlocked.Increment(ref outLines));
+        Task errTask = DrainReaderAsync(process.StandardError, errTail, MaxLineChars, false, "stderr",
+            line => SafeInvoke(onStdErrLine, line), IsExpectedStop, RecordStreamFault,
+            () => Interlocked.Increment(ref errLines));
 
         try
         {
@@ -285,6 +326,12 @@ public sealed class YtdlpProcessRunner
             if (userCancelled)
                 throw new OperationCanceledException("Operazione processo annullata dall'utente.", cancellationToken);
 
+            if (streamErrMsg is not null && !timedOut)
+            {
+                onMetrics?.Invoke(-1, false, Volatile.Read(ref outLines), Volatile.Read(ref errLines));
+                throw new YtdlpProcessStreamException(streamErrCode, streamErrMsg);
+            }
+
             if (callbackErrorMessage is not null)
                 throw new YtdlpCallbackFaultException(callbackErrorMessage);
 
@@ -302,8 +349,10 @@ public sealed class YtdlpProcessRunner
                 }
             }
 
+            int finalExit = timedOut ? -1 : exitCode;
+            onMetrics?.Invoke(finalExit, timedOut, Volatile.Read(ref outLines), Volatile.Read(ref errLines));
             return new YtdlpProcessResult(
-                ExitCode: timedOut ? -1 : exitCode,
+                ExitCode: finalExit,
                 TimedOut: timedOut,
                 StdOutTail: YtdlpLogger.Redact(outTail.ToString()),
                 StdErrTail: YtdlpLogger.Redact(errTail.ToString()));
@@ -337,7 +386,10 @@ public sealed class YtdlpProcessRunner
         }
     }
 
-    private static async Task DrainReaderAsync(StreamReader reader, BoundedStringTail tail, Action<string> onLine)
+    private static async Task DrainReaderAsync(
+        TextReader reader, BoundedStringTail tail, int maxLineChars, bool failOnOverflow, string streamName,
+        Action<string> onLine, Func<bool> isExpectedStop,
+        Action<YtdlpErrorCode, string> onStreamFault, Action onLineCounted)
     {
         var lineBuffer = new StringBuilder(256);
         char[] chunk = new char[4096];
@@ -347,25 +399,30 @@ public sealed class YtdlpProcessRunner
             while (true)
             {
                 int read = await reader.ReadAsync(chunk, 0, chunk.Length).ConfigureAwait(false);
-                if (read <= 0)
-                    break;
+                if (read <= 0) break;
 
                 for (int i = 0; i < read; i++)
                 {
                     char c = chunk[i];
-                    if (c == '\r')
-                        continue;
+                    if (c == '\r') continue;
 
                     if (c == '\n')
                     {
                         string line = lineBuffer.ToString();
                         lineBuffer.Clear();
+                        onLineCounted();
                         tail.AppendLine(line);
                         onLine(line);
                     }
-                    else if (lineBuffer.Length < MaxLineChars)
+                    else if (lineBuffer.Length < maxLineChars)
                     {
                         lineBuffer.Append(c);
+                    }
+                    else if (failOnOverflow)
+                    {
+                        onStreamFault(YtdlpErrorCode.OutputMissing,
+                            $"Output {streamName} supera il limite massimo consentito ({maxLineChars} caratteri).");
+                        return;
                     }
                 }
             }
@@ -373,13 +430,18 @@ public sealed class YtdlpProcessRunner
             if (lineBuffer.Length > 0)
             {
                 string last = lineBuffer.ToString();
+                onLineCounted();
                 tail.AppendLine(last);
                 onLine(last);
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Se il processo viene terminato durante la lettura, esce pulitamente senza bloccare l'altro stream
+            if (!isExpectedStop())
+            {
+                onStreamFault(YtdlpErrorCode.OutputMissing,
+                    $"Errore lettura stream {streamName} ({ex.GetType().Name}): {ex.Message}");
+            }
         }
     }
 

@@ -236,8 +236,8 @@ internal sealed class FakeGitHubHandler : HttpMessageHandler
             : "";
 
         string searchOutput = emptySearch
-            ? ""
-            : "echo '{\"title\":\"Brano Test\",\"webpage_url\":\"https://www.youtube.com/watch?v=abc123\",\"duration_string\":\"03:45\",\"thumbnail\":\"https://i.ytimg.com/vi/abc123/hqdefault.jpg\"}'\n";
+            ? "echo '{\"_type\":\"playlist\",\"entries\":[]}'\n"
+            : "echo '{\"_type\":\"playlist\",\"entries\":[{\"title\":\"Brano Test\",\"webpage_url\":\"https://www.youtube.com/watch?v=abc123\",\"duration_string\":\"03:45\",\"thumbnail\":\"https://i.ytimg.com/vi/abc123/hqdefault.jpg\"}]}'\n";
 
         return
             "#!/usr/bin/env bash\n" +
@@ -255,7 +255,7 @@ internal sealed class FakeGitHubHandler : HttpMessageHandler
             "prev=\"\"\n" +
             "last_arg=\"\"\n" +
             "for arg in \"$@\"; do\n" +
-            "  if [ \"$arg\" = \"--dump-json\" ]; then is_search=1; fi\n" +
+            "  if [ \"$arg\" = \"--dump-json\" ] || [ \"$arg\" = \"--dump-single-json\" ]; then is_search=1; fi\n" +
             "  if [ \"$arg\" = \"%(title)s\" ]; then is_title=1; fi\n" +
             "  if [ \"$prev\" = \"-o\" ]; then out_tpl=\"$arg\"; fi\n" +
             "  if [ \"$prev\" = \"--audio-format\" ]; then fmt=\"$arg\"; fi\n" +
