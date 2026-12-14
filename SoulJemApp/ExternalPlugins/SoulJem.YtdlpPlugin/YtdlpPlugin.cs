@@ -52,7 +52,7 @@ public sealed class YtdlpPlugin : IYtdlpPlugin
     private readonly IYtdlpPluginHost _host;
 
     public int ContractVersion => 1;
-    public string PluginVersion => "5.6.1-ext";
+    public string PluginVersion => "5.6.2-ext";
 
     public YtdlpPlugin(IYtdlpPluginHost host)
     {
@@ -62,6 +62,91 @@ public sealed class YtdlpPlugin : IYtdlpPlugin
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
     private static readonly Regex VideoIdRegex = new(@"^[A-Za-z0-9_-]{11}$", RegexOptions.Compiled);
+
+    private static volatile string? _lastWorkingBrowser;
+
+    private readonly struct TempAnonConsentCookie : IDisposable
+    {
+        private const string CookiePayload =
+            "# Netscape HTTP Cookie File\n" +
+            ".youtube.com\tTRUE\t/\tTRUE\t2147483647\tSOCS\tCAESEwgDEgk0ODE3Nzk3MjQaAml0IAEaBgiA_LyaBg\n";
+
+        public string? FilePath { get; }
+        private TempAnonConsentCookie(string? path) => FilePath = path;
+
+        public static TempAnonConsentCookie Create()
+        {
+            try
+            {
+                string path = Path.Combine(Path.GetTempPath(), $"sj_yt_socs_{Guid.NewGuid():N}.txt");
+                File.WriteAllText(path, CookiePayload, new System.Text.UTF8Encoding(false));
+                return new TempAnonConsentCookie(path);
+            }
+            catch { return new TempAnonConsentCookie(null); }
+        }
+
+        public void Dispose()
+        {
+            if (string.IsNullOrEmpty(FilePath)) return;
+            try { if (File.Exists(FilePath)) File.Delete(FilePath); } catch { }
+        }
+    }
+
+    private static string ReadBrowserPreference(string ytdlpPath)
+    {
+        try
+        {
+            string? binDir = Path.GetDirectoryName(ytdlpPath);
+            string? rootDir = binDir is not null ? Directory.GetParent(binDir)?.FullName : null;
+            if (string.IsNullOrEmpty(rootDir)) return "auto";
+            string prefPath = Path.Combine(rootDir, "yt_search_browser.txt");
+            if (!File.Exists(prefPath)) return "auto";
+            string raw = File.ReadAllText(prefPath).Trim().ToLowerInvariant();
+            return raw is "auto" or "chrome" or "firefox" or "chromium" or "brave" or "edge" or "none" ? raw : "auto";
+        }
+        catch { return "auto"; }
+    }
+
+    private static List<string> ResolveBrowserCandidates(string preference)
+    {
+        if (preference == "none") return new List<string>();
+        if (preference != "auto") return new List<string> { preference };
+
+        var found = new List<string>();
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            if (Directory.Exists(Path.Combine(local, "Google", "Chrome", "User Data"))) found.Add("chrome");
+            if (Directory.Exists(Path.Combine(local, "Microsoft", "Edge", "User Data"))) found.Add("edge");
+            if (Directory.Exists(Path.Combine(local, "BraveSoftware", "Brave-Browser", "User Data"))) found.Add("brave");
+            if (Directory.Exists(Path.Combine(roaming, "Mozilla", "Firefox", "Profiles"))) found.Add("firefox");
+        }
+        else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+        {
+            if (Directory.Exists(Path.Combine(home, "Library/Application Support/Google/Chrome"))) found.Add("chrome");
+            if (Directory.Exists(Path.Combine(home, "Library/Application Support/Firefox/Profiles"))) found.Add("firefox");
+            if (Directory.Exists(Path.Combine(home, "Library/Application Support/BraveSoftware/Brave-Browser"))) found.Add("brave");
+            if (Directory.Exists(Path.Combine(home, "Library/Application Support/Microsoft Edge"))) found.Add("edge");
+        }
+        else
+        {
+            if (Directory.Exists(Path.Combine(home, ".config/google-chrome"))) found.Add("chrome");
+            if (Directory.Exists(Path.Combine(home, ".config/chromium"))) found.Add("chromium");
+            if (Directory.Exists(Path.Combine(home, ".config/BraveSoftware/Brave-Browser"))) found.Add("brave");
+            if (Directory.Exists(Path.Combine(home, ".config/microsoft-edge"))) found.Add("edge");
+            if (Directory.Exists(Path.Combine(home, ".mozilla/firefox")) ||
+                Directory.Exists(Path.Combine(home, "snap/firefox/common/.mozilla/firefox"))) found.Add("firefox");
+        }
+
+        string? cached = _lastWorkingBrowser;
+        if (!string.IsNullOrEmpty(cached) && found.Remove(cached))
+            found.Insert(0, cached);
+
+        return found.Take(2).ToList();
+    }
 
     public async Task<YtdlpResult<IReadOnlyList<YtdlpSearchResult>>> SearchAsync(
         string query,
@@ -74,16 +159,53 @@ public sealed class YtdlpPlugin : IYtdlpPlugin
 
         int clampedMax = Math.Clamp(maxResults, 1, 50);
         var tc = _host.GetToolchainSnapshot();
+        string pref = ReadBrowserPreference(tc.YtdlpPath);
+        var browsers = ResolveBrowserCandidates(pref);
+
+        progress?.Report(new YtdlpProgress(YtdlpStage.Searching, null, "Ricerca su YouTube..."));
+
+        foreach (string browser in browsers)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (result, hardProtocolError) = await RunSingleSearchPassAsync(tc, query.Trim(), clampedMax, browser, cancellationToken).ConfigureAwait(false);
+            if (hardProtocolError) return result;
+            if (result.Success && result.Value is { Count: > 0 })
+            {
+                _lastWorkingBrowser = browser;
+                return result;
+            }
+        }
+
+        var (anonResult, _) = await RunSingleSearchPassAsync(tc, query.Trim(), clampedMax, null, cancellationToken).ConfigureAwait(false);
+        return anonResult;
+    }
+
+    private async Task<(YtdlpResult<IReadOnlyList<YtdlpSearchResult>> Result, bool HardProtocolError)> RunSingleSearchPassAsync(
+        YtdlpToolchain tc,
+        string trimmedQuery,
+        int clampedMax,
+        string? browserCookies,
+        CancellationToken cancellationToken)
+    {
+        using var anonCookie = browserCookies is null ? TempAnonConsentCookie.Create() : default;
         var args = BuildBaseArgs(tc);
+        if (!string.IsNullOrEmpty(browserCookies))
+        {
+            args.Add("--cookies-from-browser");
+            args.Add(browserCookies);
+        }
+        else if (!string.IsNullOrEmpty(anonCookie.FilePath))
+        {
+            args.Add("--cookies");
+            args.Add(anonCookie.FilePath);
+        }
         args.Add("--flat-playlist");
         args.Add("--dump-single-json");
         args.Add("--simulate");
         args.Add("--color");
         args.Add("never");
         args.Add("--");
-        args.Add($"ytsearch{clampedMax}:{query.Trim()}");
-
-        progress?.Report(new YtdlpProgress(YtdlpStage.Searching, null, "Ricerca su YouTube..."));
+        args.Add($"ytsearch{clampedMax}:{trimmedQuery}");
 
         var items = new List<YtdlpSearchResult>();
         bool receivedDocument = false;
@@ -94,15 +216,8 @@ public sealed class YtdlpPlugin : IYtdlpPlugin
             req,
             onStdOutLine: line =>
             {
-                if (string.IsNullOrWhiteSpace(line))
-                    return;
-
-                if (receivedDocument)
-                {
-                    protocolError = "Ricevuti documenti JSON multipli.";
-                    return;
-                }
-
+                if (string.IsNullOrWhiteSpace(line)) return;
+                if (receivedDocument) { protocolError = "Ricevuti documenti JSON multipli."; return; }
                 try
                 {
                     using var doc = JsonDocument.Parse(line);
@@ -114,68 +229,42 @@ public sealed class YtdlpPlugin : IYtdlpPlugin
                         protocolError = "Risposta ricerca priva di entries valide.";
                         return;
                     }
-
                     receivedDocument = true;
-
                     foreach (var entry in entries.EnumerateArray())
                     {
-                        if (entry.ValueKind != JsonValueKind.Object)
-                        {
-                            protocolError = "Elemento ricerca non valido.";
-                            continue;
-                        }
-
+                        if (entry.ValueKind != JsonValueKind.Object) { protocolError = "Elemento ricerca non valido."; continue; }
                         string title = GetString(entry, "title") ?? "Senza titolo";
                         string? url = GetString(entry, "webpage_url");
                         if (string.IsNullOrWhiteSpace(url)) url = GetString(entry, "url");
-                        if (string.IsNullOrWhiteSpace(url)) url = GetString(entry, "id");
-
-                        if (string.IsNullOrWhiteSpace(url))
-                        {
-                            protocolError = "Risultato privo di URL o ID.";
-                            continue;
-                        }
-
-                        if (!IsValidHttpUrl(url))
-                        {
-                            if (!VideoIdRegex.IsMatch(url))
-                            {
-                                protocolError = "Identificativo video non valido.";
-                                continue;
-                            }
-                            url = $"https://www.youtube.com/watch?v={url}";
-                        }
+                        string? id = GetString(entry, "id");
+                        if (!string.IsNullOrWhiteSpace(url) && !url.StartsWith("http", StringComparison.OrdinalIgnoreCase) && VideoIdRegex.IsMatch(url.Trim()))
+                            url = $"https://www.youtube.com/watch?v={url.Trim()}";
+                        if (string.IsNullOrWhiteSpace(url) && !string.IsNullOrWhiteSpace(id) && VideoIdRegex.IsMatch(id.Trim()))
+                            url = $"https://www.youtube.com/watch?v={id.Trim()}";
+                        if (string.IsNullOrWhiteSpace(url)) continue;
 
                         string duration = GetString(entry, "duration_string") ?? FormatDuration(entry);
-                        string thumb = ExtractBestThumbnail(entry);
-
-                        if (items.Count < clampedMax)
-                            items.Add(new YtdlpSearchResult(title, url, duration, thumb));
+                        string? thumb = ExtractBestThumbnail(entry);
+                        items.Add(new YtdlpSearchResult(title, url, duration, thumb));
                     }
                 }
-                catch (JsonException)
-                {
-                    protocolError = "Documento JSON malformato o incompleto.";
-                }
+                catch { protocolError = "Documento JSON malformato o incompleto."; }
             },
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        cancellationToken.ThrowIfCancellationRequested();
-
         if (res.TimedOut)
-            return Fail<IReadOnlyList<YtdlpSearchResult>>(YtdlpErrorCode.Timeout, "Ricerca YouTube scaduta (timeout).", res.ExitCode, res.StdErrTail);
+            return (Fail<IReadOnlyList<YtdlpSearchResult>>(YtdlpErrorCode.Timeout, "Ricerca YouTube scaduta (timeout)."), browserCookies is null);
 
         if (res.ExitCode != 0)
-            return new YtdlpResult<IReadOnlyList<YtdlpSearchResult>>(null, ClassifyProcessError(res.ExitCode, res.StdErrTail, res.StdOutTail));
+        {
+            var err = ClassifyProcessError(res.ExitCode, res.StdErrTail, res.StdOutTail);
+            return (new YtdlpResult<IReadOnlyList<YtdlpSearchResult>>(null, err), false);
+        }
 
-        if (protocolError is not null || !receivedDocument)
-            return Fail<IReadOnlyList<YtdlpSearchResult>>(
-                YtdlpErrorCode.OutputMissing,
-                protocolError ?? "yt-dlp non ha restituito una risposta JSON.",
-                res.ExitCode,
-                res.StdErrTail);
+        if (!receivedDocument || protocolError is not null)
+            return (Fail<IReadOnlyList<YtdlpSearchResult>>(YtdlpErrorCode.OutputMissing, protocolError ?? "Risposta ricerca vuota o incompleta."), true);
 
-        return new YtdlpResult<IReadOnlyList<YtdlpSearchResult>>(items.ToArray(), null);
+        return (new YtdlpResult<IReadOnlyList<YtdlpSearchResult>>(items, null), false);
     }
 
     public async Task<YtdlpResult<string>> GetTitleFromUrlAsync(

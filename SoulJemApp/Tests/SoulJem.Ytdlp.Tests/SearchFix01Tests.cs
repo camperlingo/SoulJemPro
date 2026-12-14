@@ -50,7 +50,7 @@ public sealed class SearchFix01Tests
         var res = await cold.SearchAsync("vasco rossi karaoke", 5);
 
         Assert.True(res.Success);
-        Assert.Equal("5.6.1-ext", cold.PluginVersion);
+        Assert.Equal("5.6.2-ext", cold.PluginVersion);
         Assert.Single(res.Value!);
     }
 
@@ -155,7 +155,7 @@ public sealed class SearchFix01Tests
 
             Assert.False(res.Success);
             Assert.Equal(YtdlpErrorCode.OutputMissing, res.Error!.Code);
-            Assert.Equal("5.6.1-ext", proxy.PluginVersion); // non degradato a builtin
+            Assert.Equal("5.6.2-ext", proxy.PluginVersion); // non degradato a builtin
         }
     }
 

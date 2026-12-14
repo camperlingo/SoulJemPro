@@ -4,6 +4,7 @@ using Avalonia.Threading;
 using SoulJem.Ytdlp.Contracts;
 using SoulJemApp.Models;
 using System;
+using System.Diagnostics;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -24,6 +25,7 @@ namespace SoulJemApp.Views
         private readonly CancellationTokenSource _lifecycleCts = new();
         private readonly List<YouTubeResultItem> _loadedItems = new();
         private volatile bool _isClosed;
+        private volatile bool _isSearching;
 
         public YouTubeSearchWindow()
         {
@@ -74,7 +76,8 @@ namespace SoulJemApp.Views
 
         private async Task PerformSearchOffThreadAsync()
         {
-            if (_ytdlp == null) return;
+            if (_ytdlp == null || _isSearching) return;
+            _isSearching = true;
             var ct = _lifecycleCts.Token;
 
             var progress = new Progress<YtdlpProgress>(p =>
@@ -145,6 +148,10 @@ namespace SoulJemApp.Views
                             _ = LoadThumbnailsAsync(uiItems, listBox, ct);
                     }
 
+                    var emptyPanel = this.FindControl<Border>("EmptyStatePanel");
+                    if (emptyPanel != null) emptyPanel.IsVisible = uiItems.Count == 0;
+                    var broadBtn = this.FindControl<Button>("BroadSearchBtn");
+                    if (broadBtn != null) broadBtn.IsVisible = _query.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length >= 2;
                     _salaWindow?.UpdateResults(_query, uiItems);
                 });
             }
@@ -162,6 +169,36 @@ namespace SoulJemApp.Views
                     if (titleText != null) titleText.Text = $"❌ Errore ricerca: {ex.Message}";
                 });
             }
+            finally { _isSearching = false; }
+        }
+
+        public void OnOpenInBrowserClick(object? sender, RoutedEventArgs e)
+        {
+            try
+            {
+                string url = "https://www.youtube.com/results?search_query=" + Uri.EscapeDataString(_query);
+                Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+            }
+            catch { }
+        }
+
+        public void OnBroadSearchClick(object? sender, RoutedEventArgs e)
+        {
+            if (_isSearching) return;
+            var parts = _query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2) return;
+            bool hasKaraoke = parts.Any(x => x.Equals("karaoke", StringComparison.OrdinalIgnoreCase));
+            string next = hasKaraoke && !parts[0].Equals("karaoke", StringComparison.OrdinalIgnoreCase)
+                ? $"{parts[0]} karaoke"
+                : parts[0];
+            if (next.Equals(_query, StringComparison.OrdinalIgnoreCase)) return;
+
+            _query = next;
+            var emptyPanel = this.FindControl<Border>("EmptyStatePanel");
+            if (emptyPanel != null) emptyPanel.IsVisible = false;
+            var titleText = this.FindControl<TextBlock>("TitleText");
+            if (titleText != null) titleText.Text = $"⏳ Ricerca alternativa per: '{_query}'...";
+            _ = PerformSearchOffThreadAsync();
         }
 
         private async Task LoadThumbnailsAsync(List<YouTubeResultItem> results, ListBox listBox, CancellationToken ct)

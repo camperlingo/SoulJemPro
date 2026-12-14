@@ -12,26 +12,35 @@
             <TextBlock Name="TitleText" Text="🔍 Ricerca in corso..." FontSize="20" FontWeight="Bold" Foreground="#2196F3" HorizontalAlignment="Center"/>
         </Border>
 
-        <ListBox Grid.Row="1" Name="ResultsList" Background="#0A0A0A" Margin="10" x:CompileBindings="False">
-            <ListBox.ItemTemplate>
-                <DataTemplate>
-                    <Border Background="#222" CornerRadius="8" Margin="5" Padding="10">
-                        <Grid ColumnDefinitions="120, *, Auto">
-                            <Image Grid.Column="0" Source="{Binding ThumbnailImage}" Width="110" Height="80" Stretch="UniformToFill"/>
-                            
-                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="15,0">
-                                <TextBlock Text="{Binding Title}" FontWeight="Bold" FontSize="16" TextWrapping="Wrap"/>
-                                <TextBlock Text="{Binding Duration, StringFormat='Durata: {0}'}" Foreground="#FF9800" FontSize="12" Margin="0,5,0,0"/>
-                            </StackPanel>
-                            
-                            <Button Grid.Column="2" Content="SELEZIONA ▶" 
-                                    Click="OnSelectClick" CommandParameter="{Binding Url}"
-                                    Background="#1565C0" Foreground="White" FontWeight="Bold" 
-                                    VerticalAlignment="Center" Padding="15,10"/>
-                        </Grid>
-                    </Border>
-                </DataTemplate>
-            </ListBox.ItemTemplate>
-        </ListBox>
+        <Grid Grid.Row="1" Margin="10">
+            <ListBox Name="ResultsList" Background="#0A0A0A" x:CompileBindings="False">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Border Background="#222" CornerRadius="8" Margin="5" Padding="10">
+                            <Grid ColumnDefinitions="120, *, Auto">
+                                <Image Grid.Column="0" Source="{Binding ThumbnailImage}" Width="110" Height="80" Stretch="UniformToFill"/>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="15,0">
+                                    <TextBlock Text="{Binding Title}" FontWeight="Bold" FontSize="16" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{Binding Duration, StringFormat='Durata: {0}'}" Foreground="#FF9800" FontSize="12" Margin="0,5,0,0"/>
+                                </StackPanel>
+                                <Button Grid.Column="2" Content="SELEZIONA ▶"
+                                        Click="OnSelectClick" CommandParameter="{Binding Url}"
+                                        Background="#1565C0" Foreground="White" FontWeight="Bold"
+                                        VerticalAlignment="Center" Padding="15,10"/>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+
+            <Border Name="EmptyStatePanel" IsVisible="False" Background="#181818" BorderBrush="#333" BorderThickness="1" CornerRadius="10" Padding="24" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="520">
+                <StackPanel Spacing="14" HorizontalAlignment="Center">
+                    <TextBlock Text="Nessun risultato restituito da YouTube" FontSize="18" FontWeight="Bold" Foreground="#FFB300" HorizontalAlignment="Center"/>
+                    <TextBlock Text="YouTube potrebbe limitare alcuni risultati nelle ricerche anonime. Prova una ricerca alternativa oppure seleziona il video dal browser." TextWrapping="Wrap" TextAlignment="Center" Foreground="#CCCCCC" FontSize="13"/>
+                    <Button Content="🌐 Cerca su YouTube nel browser" Click="OnOpenInBrowserClick" Background="#1565C0" Foreground="White" FontWeight="Bold" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="14,10"/>
+                    <Button Name="BroadSearchBtn" Content="🔎 Cerca solo l'artista / prima parola" Click="OnBroadSearchClick" Background="#2E2E2E" Foreground="White" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="14,10"/>
+                </StackPanel>
+            </Border>
+        </Grid>
     </Grid>
 </Window>

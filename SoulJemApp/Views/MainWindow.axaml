@@ -24,6 +24,17 @@
                     <MenuItem Header="PLUGIN">
                         <MenuItem Header="🔄 Forza Aggiornamento YouTube (yt-dlp)" Click="OnUpdateYtdlpClick"/>
                         <MenuItem Header="🧩 UpGrade Plugin yt-dlp" Click="OnUpgradeYtdlpPluginClick"/>
+                        <MenuItem Name="SearchCookiesMenu" Header="🍪 Cookie Ricerca YouTube (Auto)">
+                            <MenuItem Header="✨ Automatico (Chrome / Firefox / Edge)" Tag="auto" Click="OnSetYouTubeSearchBrowserClick"/>
+                            <Separator/>
+                            <MenuItem Header="🌐 Google Chrome" Tag="chrome" Click="OnSetYouTubeSearchBrowserClick"/>
+                            <MenuItem Header="🦊 Mozilla Firefox" Tag="firefox" Click="OnSetYouTubeSearchBrowserClick"/>
+                            <MenuItem Header="🔵 Chromium" Tag="chromium" Click="OnSetYouTubeSearchBrowserClick"/>
+                            <MenuItem Header="🦁 Brave" Tag="brave" Click="OnSetYouTubeSearchBrowserClick"/>
+                            <MenuItem Header="🌊 Microsoft Edge" Tag="edge" Click="OnSetYouTubeSearchBrowserClick"/>
+                            <Separator/>
+                            <MenuItem Header="🕶️ Solo anonimo (senza browser)" Tag="none" Click="OnSetYouTubeSearchBrowserClick"/>
+                        </MenuItem>
                         <MenuItem Header="⚙️ Aggiorna Motori Sistema (MPV, MIDI...)" Click="OnUpdateSystemEnginesClick"/>
                     </MenuItem>
                     

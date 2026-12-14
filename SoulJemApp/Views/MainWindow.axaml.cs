@@ -105,6 +105,7 @@ namespace SoulJemApp.Views
         public MainWindow()
         {
             InitializeComponent();
+            RefreshSearchCookiesMenuHeader();
         }
 
         public MainWindow(YtdlpPluginProxy ytdlpProxy)
@@ -1748,6 +1749,48 @@ namespace SoulJemApp.Views
             finally
             {
                 _pluginMenuGate.Release();
+            }
+        }
+
+        private string GetYouTubeSearchBrowserPrefPath()
+            => System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "SoulJem_v5", "yt_search_browser.txt");
+
+        private void RefreshSearchCookiesMenuHeader()
+        {
+            try
+            {
+                string path = GetYouTubeSearchBrowserPrefPath();
+                string pref = System.IO.File.Exists(path) ? System.IO.File.ReadAllText(path).Trim().ToLowerInvariant() : "auto";
+                string label = pref switch
+                {
+                    "chrome" => "Chrome",
+                    "firefox" => "Firefox",
+                    "chromium" => "Chromium",
+                    "brave" => "Brave",
+                    "edge" => "Edge",
+                    "none" => "Anonimo",
+                    _ => "Auto"
+                };
+                var item = this.FindControl<MenuItem>("SearchCookiesMenu");
+                if (item != null) item.Header = $"🍪 Cookie Ricerca YouTube ({label})";
+            }
+            catch { }
+        }
+
+        public void OnSetYouTubeSearchBrowserClick(object? sender, RoutedEventArgs e)
+        {
+            if (sender is not MenuItem mi || mi.Tag is not string browser) return;
+            try
+            {
+                string path = GetYouTubeSearchBrowserPrefPath();
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+                System.IO.File.WriteAllText(path, browser.Trim().ToLowerInvariant());
+                RefreshSearchCookiesMenuHeader();
+                _ytdlpProxy?.Logger.Info("SEARCH", $"Modalità cookie ricerca YouTube impostata su: {browser}");
+            }
+            catch (Exception ex)
+            {
+                _ytdlpProxy?.Logger.Error("SEARCH", $"Errore salvataggio preferenza browser: {ex.Message}");
             }
         }
 

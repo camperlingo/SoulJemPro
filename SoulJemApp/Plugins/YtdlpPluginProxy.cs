@@ -93,11 +93,39 @@ public sealed class YtdlpPluginProxy : IYtdlpPlugin
     public Task InitializeOfflineAsync(CancellationToken cancellationToken = default)
         => _offlineInitialization.Value.WaitAsync(cancellationToken);
 
-    public Task<YtdlpResult<IReadOnlyList<YtdlpSearchResult>>> SearchAsync(
+    public async Task<YtdlpResult<IReadOnlyList<YtdlpSearchResult>>> SearchAsync(
         string query,
         int maxResults = 9,
         IProgress<YtdlpProgress>? progress = null,
         CancellationToken cancellationToken = default)
+    {
+        int clampedMax = Math.Clamp(maxResults, 1, 50);
+        var primary = await ExecuteSingleSearchQueryAsync(query, clampedMax, progress, cancellationToken).ConfigureAwait(false);
+        if (!primary.Success || primary.Value is null || primary.Value.Count > 0)
+            return primary;
+
+        string? broadened = YouTubeSearchFallbackPlanner.BuildBroadenedQuery(query);
+        if (string.IsNullOrWhiteSpace(broadened))
+            return primary;
+
+        _logger.Info("SEARCH", $"FALLBACK triggered originalLen={query.Trim().Length} broadenedLen={broadened.Length}");
+        progress?.Report(new YtdlpProgress(YtdlpStage.Searching, null, "Ricerca alternativa su YouTube..."));
+
+        int fallbackFetch = Math.Clamp(Math.Max(clampedMax * 2, 20), 1, 50);
+        var secondary = await ExecuteSingleSearchQueryAsync(broadened, fallbackFetch, progress, cancellationToken).ConfigureAwait(false);
+        if (!secondary.Success || secondary.Value is null || secondary.Value.Count == 0)
+            return primary;
+
+        var ranked = YouTubeSearchFallbackPlanner.RankAndDeduplicate(secondary.Value, query, clampedMax);
+        _logger.Info("SEARCH", $"FALLBACK resolved raw={secondary.Value.Count} ranked={ranked.Count}");
+        return new YtdlpResult<IReadOnlyList<YtdlpSearchResult>>(ranked, null);
+    }
+
+    private Task<YtdlpResult<IReadOnlyList<YtdlpSearchResult>>> ExecuteSingleSearchQueryAsync(
+        string query,
+        int maxResults,
+        IProgress<YtdlpProgress>? progress,
+        CancellationToken cancellationToken)
         => ExecuteWithRecoveryAsync(
             operationName: "Search",
             invokePlugin: (plugin, p, ct) => plugin.SearchAsync(query, maxResults, p, ct),
