@@ -14,7 +14,12 @@ namespace SoulJemApp.Views
         public void UpdateResults(string query, List<YouTubeResultItem> results)
         {
             var titleText = this.FindControl<TextBlock>("TitleText");
-            if (titleText != null) titleText.Text = $"🔍 RISULTATI PER: '{query.ToUpper()}'";
+            if (titleText != null)
+            {
+                titleText.Text = results.Count == 0
+                    ? $"🔍 NESSUN RISULTATO PER: '{query.ToUpper()}'"
+                    : $"🔍 RISULTATI PER: '{query.ToUpper()}'";
+            }
 
             var listBox = this.FindControl<ListBox>("ResultsList");
             if (listBox != null)
@@ -22,6 +27,13 @@ namespace SoulJemApp.Views
                 listBox.ItemsSource = null;
                 listBox.ItemsSource = results;
             }
+        }
+
+        public void ClearResults()
+        {
+            var listBox = this.FindControl<ListBox>("ResultsList");
+            if (listBox != null)
+                listBox.ItemsSource = null;
         }
     }
 }

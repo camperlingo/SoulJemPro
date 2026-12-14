@@ -1,9 +1,12 @@
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
-using Avalonia.Data.Core;
 using Avalonia.Data.Core.Plugins;
-using System.Linq;
 using Avalonia.Markup.Xaml;
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using SoulJemApp.Plugins;
 using SoulJemApp.ViewModels;
 using SoulJemApp.Views;
 
@@ -11,6 +14,9 @@ namespace SoulJemApp;
 
 public partial class App : Application
 {
+    private YtdlpPluginProxy? _ytdlpProxy;
+    private MainWindow? _mainWindow;
+
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
@@ -20,25 +26,45 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            // Avoid duplicate validations from both Avalonia and the CommunityToolkit. 
-            // More info: https://docs.avaloniaui.net/docs/guides/development-guides/data-validation#manage-validationplugins
             DisableAvaloniaDataAnnotationValidation();
-            desktop.MainWindow = new MainWindow
+
+            string userRoot = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "SoulJem_v5");
+
+            _ytdlpProxy = new YtdlpPluginProxy(userRoot);
+            _ = Task.Run(async () =>
             {
-                DataContext = new MainWindowViewModel(),
+                try { await _ytdlpProxy.InitializeOfflineAsync().ConfigureAwait(false); }
+                catch (Exception ex) { _ytdlpProxy.Logger.Warn("BOOT", $"Init offline YouTube: {ex.Message}"); }
+            });
+
+            _mainWindow = new MainWindow(_ytdlpProxy)
+            {
+                DataContext = new MainWindowViewModel()
             };
+
+            desktop.MainWindow = _mainWindow;
+            desktop.ShutdownRequested += OnDesktopShutdownRequested;
         }
 
         base.OnFrameworkInitializationCompleted();
     }
 
+    private void OnDesktopShutdownRequested(object? sender, ShutdownRequestedEventArgs e)
+    {
+        if (_mainWindow is not null && !_mainWindow.IsShutdownCompleted)
+        {
+            e.Cancel = true;
+            _ = _mainWindow.RequestControlledShutdownAsync();
+        }
+    }
+
     private void DisableAvaloniaDataAnnotationValidation()
     {
-        // Get an array of plugins to remove
         var dataValidationPluginsToRemove =
             BindingPlugins.DataValidators.OfType<DataAnnotationsValidationPlugin>().ToArray();
 
-        // remove each entry found
         foreach (var plugin in dataValidationPluginsToRemove)
         {
             BindingPlugins.DataValidators.Remove(plugin);

@@ -1,10 +1,12 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using SoulJem.Ytdlp.Contracts;
 using SoulJemApp.Models;
-using SoulJemApp.Plugins;
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace SoulJemApp.Views
@@ -14,22 +16,28 @@ namespace SoulJemApp.Views
         public string? SelectedUrl { get; private set; } = null;
         private string _query = "";
         private string _prefix = "ytsearch";
-        private YtdlpPlugin? _ytdlp;
+        private IYtdlpPlugin? _ytdlp;
         private YouTubeSearchSalaWindow? _salaWindow;
-        private bool _showOnTv = true; 
-        
-        private Action<string>? _onSelectCallback; 
+        private bool _showOnTv = true;
+        private Action<string>? _onSelectCallback;
 
-        public YouTubeSearchWindow() { InitializeComponent(); }
+        private readonly CancellationTokenSource _lifecycleCts = new();
+        private readonly List<YouTubeResultItem> _loadedItems = new();
+        private volatile bool _isClosed;
 
-        public YouTubeSearchWindow(string query, string prefix, YtdlpPlugin ytdlp, bool showOnTv, Action<string> onSelectCallback) : this()
+        public YouTubeSearchWindow()
+        {
+            InitializeComponent();
+        }
+
+        public YouTubeSearchWindow(string query, string prefix, IYtdlpPlugin ytdlp, bool showOnTv, Action<string> onSelectCallback) : this()
         {
             _query = query;
             _prefix = prefix;
-            _ytdlp = ytdlp;
+            _ytdlp = ytdlp ?? throw new ArgumentNullException(nameof(ytdlp));
             _showOnTv = showOnTv;
             _onSelectCallback = onSelectCallback;
-            
+
             var titleText = this.FindControl<TextBlock>("TitleText");
             if (titleText != null) titleText.Text = $"⏳ Ricerca in corso per: '{query}'...";
         }
@@ -41,74 +49,151 @@ namespace SoulJemApp.Views
             if (_showOnTv)
             {
                 _salaWindow = new YouTubeSearchSalaWindow();
-                
-                // Rilevamento del doppio monitor
+
                 if (this.Screens.All.Count > 1)
                 {
-                    // MONITOR SALA: A tutto schermo, senza bordi
                     _salaWindow.Position = this.Screens.All[1].Bounds.Position;
-                    _salaWindow.SystemDecorations = SystemDecorations.None; // Rimuove le barre di Windows/Linux!
+                    _salaWindow.SystemDecorations = SystemDecorations.None;
                     _salaWindow.WindowState = WindowState.FullScreen;
                 }
                 else
                 {
-                    // MODALITÀ TEST 1 MONITOR: Finestra trascinabile, con i bordi, sopra a tutto ma ridotta
                     _salaWindow.SystemDecorations = SystemDecorations.Full;
                     _salaWindow.WindowState = WindowState.Normal;
                     _salaWindow.Width = 1150;
                     _salaWindow.Height = 750;
                     _salaWindow.WindowStartupLocation = WindowStartupLocation.CenterOwner;
                 }
-                
-                // Apriamo la finestra Sala come elemento indipendente
+
                 _salaWindow.Show();
-                
-                // Forziamo la finestra Operatore (questa) a tornare in primissimo piano!
                 this.Activate();
             }
 
-            Task.Run(async () => await PerformSearchOffThread());
+            _ = PerformSearchOffThreadAsync();
         }
 
-        private async Task PerformSearchOffThread()
+        private async Task PerformSearchOffThreadAsync()
         {
             if (_ytdlp == null) return;
+            var ct = _lifecycleCts.Token;
 
-            var results = await _ytdlp.SearchAsync(_query, 10);
-            
-            Dispatcher.UIThread.Post(() => {
-                var titleText = this.FindControl<TextBlock>("TitleText");
-                if (titleText != null) titleText.Text = $"✅ Risultati per: '{_query}'";
-
-                var listBox = this.FindControl<ListBox>("ResultsList");
-                if (listBox != null) 
+            var progress = new Progress<YtdlpProgress>(p =>
+            {
+                if (_isClosed) return;
+                Dispatcher.UIThread.Post(() =>
                 {
-                    listBox.ItemsSource = results;
-                    _ = LoadThumbnailsAsync(results, listBox);
+                    if (_isClosed) return;
+                    var titleText = this.FindControl<TextBlock>("TitleText");
+                    if (titleText == null) return;
+
+                    titleText.Text = p.Stage switch
+                    {
+                        YtdlpStage.WaitingForUpdate => "⏳ Attesa aggiornamento yt-dlp...",
+                        YtdlpStage.UpdatingYtdlp => "🔄 Aggiornamento yt-dlp in corso...",
+                        YtdlpStage.UpdatingJsRuntime => "🔄 Aggiornamento runtime JS...",
+                        YtdlpStage.VerifyingBinaries => "🔎 Verifica binari YouTube...",
+                        YtdlpStage.Retrying => $"🔁 Nuovo tentativo ricerca: '{_query}'...",
+                        _ => titleText.Text
+                    };
+                });
+            });
+
+            try
+            {
+                var res = await _ytdlp.SearchAsync(_query, 10, progress, ct).ConfigureAwait(false);
+                if (_isClosed || ct.IsCancellationRequested)
+                    return;
+
+                if (!res.Success || res.Value is null)
+                {
+                    string errMsg = res.Error?.Message ?? "Errore sconosciuto durante la ricerca.";
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (_isClosed) return;
+                        var titleText = this.FindControl<TextBlock>("TitleText");
+                        if (titleText != null) titleText.Text = $"❌ Ricerca fallita: {errMsg}";
+                    });
+                    return;
                 }
 
-                _salaWindow?.UpdateResults(_query, results);
-            });
+                var uiItems = res.Value.Select(YouTubeResultItem.FromDto).ToList();
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_isClosed)
+                    {
+                        foreach (var item in uiItems) item.Dispose();
+                        return;
+                    }
+
+                    _loadedItems.Clear();
+                    _loadedItems.AddRange(uiItems);
+
+                    var titleText = this.FindControl<TextBlock>("TitleText");
+                    if (titleText != null)
+                    {
+                        titleText.Text = uiItems.Count == 0
+                            ? $"ℹ️ Nessun risultato trovato per: '{_query}'"
+                            : $"✅ Risultati per: '{_query}'";
+                    }
+
+                    var listBox = this.FindControl<ListBox>("ResultsList");
+                    if (listBox != null)
+                    {
+                        listBox.ItemsSource = uiItems;
+                        if (uiItems.Count > 0)
+                            _ = LoadThumbnailsAsync(uiItems, listBox, ct);
+                    }
+
+                    _salaWindow?.UpdateResults(_query, uiItems);
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                // Finestra chiusa prima del completamento
+            }
+            catch (Exception ex)
+            {
+                if (_isClosed) return;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_isClosed) return;
+                    var titleText = this.FindControl<TextBlock>("TitleText");
+                    if (titleText != null) titleText.Text = $"❌ Errore ricerca: {ex.Message}";
+                });
+            }
         }
 
-        private async Task LoadThumbnailsAsync(List<YouTubeResultItem> results, ListBox listBox)
+        private async Task LoadThumbnailsAsync(List<YouTubeResultItem> results, ListBox listBox, CancellationToken ct)
         {
-            var tasks = new List<Task>();
-            foreach (var item in results) tasks.Add(item.LoadImageAsync());
-            await Task.WhenAll(tasks);
-            
-            Dispatcher.UIThread.Post(() => {
-                listBox.ItemsSource = null;
-                listBox.ItemsSource = results;
-                _salaWindow?.UpdateResults(_query, results);
-            });
+            try
+            {
+                var tasks = results.Select(item => item.LoadImageAsync(ct)).ToArray();
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+
+                if (_isClosed || ct.IsCancellationRequested)
+                    return;
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_isClosed || ct.IsCancellationRequested)
+                        return;
+
+                    listBox.ItemsSource = null;
+                    listBox.ItemsSource = results;
+                    _salaWindow?.UpdateResults(_query, results);
+                });
+            }
+            catch (OperationCanceledException)
+            {
+            }
         }
 
         public void OnSelectClick(object sender, RoutedEventArgs e)
         {
             string url = "";
-            
-            if (sender is Button btn && btn.CommandParameter is string btnUrl) 
+
+            if (sender is Button btn && btn.CommandParameter is string btnUrl)
                 url = btnUrl;
             else
             {
@@ -120,14 +205,29 @@ namespace SoulJemApp.Views
             {
                 SelectedUrl = url;
                 _onSelectCallback?.Invoke(url);
-                this.Close(); 
+                this.Close();
             }
         }
 
         protected override void OnClosed(EventArgs e)
         {
-            base.OnClosed(e);
+            _isClosed = true;
+            try { _lifecycleCts.Cancel(); } catch { }
+
+            var listBox = this.FindControl<ListBox>("ResultsList");
+            if (listBox != null) listBox.ItemsSource = null;
+
+            _salaWindow?.ClearResults();
             _salaWindow?.Close();
+            _salaWindow = null;
+
+            // Dispose sicuro delle bitmap solo dopo aver staccato entrambe le viste (LIFE-01)
+            foreach (var item in _loadedItems)
+                item.Dispose();
+            _loadedItems.Clear();
+
+            _lifecycleCts.Dispose();
+            base.OnClosed(e);
         }
     }
 }

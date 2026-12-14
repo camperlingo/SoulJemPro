@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="SoulJemApp.Views.RadioManagerWindow"
         Width="600" Height="400"
+        Icon="avares://SoulJemApp/Assets/souljem-icon.png"
         Title="Gestione Web Radio"
         Background="#1A1A1A" Foreground="White">
 

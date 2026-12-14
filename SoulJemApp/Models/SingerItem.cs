@@ -6,11 +6,48 @@ namespace SoulJemApp.Models
 {
     public class SingerItem : INotifyPropertyChanged
     {
-        public string Name { get; set; } = "";
-        public string SongTitle { get; set; } = "";
-        public string SongPath { get; set; } = "";
+        private string _name = "";
+        public string Name
+        {
+            get => _name;
+            set
+            {
+                if (_name != value)
+                {
+                    _name = value;
+                    OnPropertyChanged();
+                }
+            }
+        }
 
-        // --- PATCH AGGIORNAMENTO VISIVO PITCH ---
+        private string _songTitle = "";
+        public string SongTitle
+        {
+            get => _songTitle;
+            set
+            {
+                if (_songTitle != value)
+                {
+                    _songTitle = value;
+                    OnPropertyChanged();
+                }
+            }
+        }
+
+        private string _songPath = "";
+        public string SongPath
+        {
+            get => _songPath;
+            set
+            {
+                if (_songPath != value)
+                {
+                    _songPath = value;
+                    OnPropertyChanged();
+                }
+            }
+        }
+
         private int _pitch = 0;
         public int Pitch
         {
@@ -20,32 +57,51 @@ namespace SoulJemApp.Models
                 if (_pitch != value)
                 {
                     _pitch = value;
-                    // Questo comando urla ad Avalonia: "EHI! IL PITCH È CAMBIATO, AGGIORNA LO SCHERMO!"
-                    OnPropertyChanged(nameof(Pitch)); 
+                    OnPropertyChanged();
                 }
             }
         }
-        // ----------------------------------------
 
         private string _status = "IN ATTESA";
         public string Status
         {
             get => _status;
-            set { _status = value; OnPropertyChanged(); }
+            set
+            {
+                if (_status != value)
+                {
+                    _status = value;
+                    OnPropertyChanged();
+                }
+            }
         }
 
         private int _progressValue = 0;
         public int ProgressValue
         {
             get => _progressValue;
-            set { _progressValue = value; OnPropertyChanged(); }
+            set
+            {
+                if (_progressValue != value)
+                {
+                    _progressValue = value;
+                    OnPropertyChanged();
+                }
+            }
         }
 
         private IBrush _progressColor = Brushes.Transparent;
         public IBrush ProgressColor
         {
             get => _progressColor;
-            set { _progressColor = value; OnPropertyChanged(); }
+            set
+            {
+                if (!ReferenceEquals(_progressColor, value))
+                {
+                    _progressColor = value;
+                    OnPropertyChanged();
+                }
+            }
         }
 
         public event PropertyChangedEventHandler? PropertyChanged;

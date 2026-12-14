@@ -1,27 +1,22 @@
-# 🎤 SoulJem Pro v5.1 - Linux Edition
+# 🎤 SoulJem Pro v5.6 — Karaoke, MIDI & Piano Bar Workstation
 
-**SoulJem Pro** è un software avanzato di regia per Karaoke, Piano Bar e Live Music, progettato per offrire il controllo totale sulle esibizioni dal vivo. Costruito con C# e Avalonia UI, offre un'interfaccia moderna e fluida, ottimizzata per setup a doppio monitor.
+Console di regia professionale in **C# (.NET 8) e Avalonia UI** ottimizzata per doppio monitor (Regia + TV Sala).
 
-## 🚀 Funzionalità Principali
-* **Doppio Motore Indipendente:** Gestione separata per l'operatore (Preview) e per il pubblico (Sala a schermo intero) tramite il potentissimo motore `mpv`.
-* **Smart Queue & Storico:** Gestione intelligente della coda cantanti, ripristino istantaneo in caso di errori e storico automatico della serata.
-* **Live Pitching Integrato:** Modifica della tonalità in tempo reale su file audio e video senza perdite di sincronia, con sistema di "Smart Cache" tramite `ffmpeg` per alleggerire la CPU.
-* **Web Download Engine:** Integrazione diretta con YouTube tramite `yt-dlp` per scaricare e processare le basi al volo, direttamente dalle richieste del pubblico.
-* **Web Radio Integrata:** Intrattenimento musicale automatico tra un'esibizione e l'altra con dissolvenze incrociate.
+## ⬇️ Download
 
-## 🛠️ Requisiti di Sistema (Linux)
-Per funzionare correttamente, SoulJem Pro richiede l'installazione delle seguenti dipendenze di sistema:
-* **.NET 8.0 SDK/Runtime** (Per l'esecuzione dell'app Avalonia)
-* **mpv** (Motore di riproduzione video/audio)
-* **ffmpeg** (Motore per il processamento del Pitch)
-* **yt-dlp** (Motore per il download delle basi dal web)
-* **wmctrl** e **xrandr** (Per la gestione avanzata delle finestre sul secondo monitor HDMI)
+* 🐧 **[Scarica SoulJem Pro v5.6 Linux (.deb)](https://github.com/camperlingo/SoulJemPro/releases/download/v5.6/souljem-pro_5.6_amd64.deb)** — ([Note Release v5.6](https://github.com/camperlingo/SoulJemPro/releases/tag/v5.6))
+* 🧩 **[Scarica Plugin YouTube Hot-Swap (SoulJem.YtdlpPlugin.dll v5.6.0)](https://github.com/camperlingo/SoulJemPro/releases/download/ytdlp-plugin-v5.6.0/SoulJem.YtdlpPlugin.dll)** — ([Release Plugin + Sorgenti](https://github.com/camperlingo/SoulJemPro/releases/tag/ytdlp-plugin-v5.6.0))
+* 🪟 **[Download versione Windows](https://github.com/camperlingo/SoulJemPro/releases/download/v5.1/SoulJem_Pro_v5.1_Setup.exe)** *(v5.6 Windows in arrivo)*
 
-## 📦 Installazione
-1. Clona questo repository sul tuo PC.
-2. Assicurati di avere le dipendenze installate (su base Debian/Ubuntu: `sudo apt install mpv ffmpeg wmctrl xrandr`).
-3. Compila ed esegui il progetto tramite la CLI di .NET:
-   ```bash
-   dotnet run --project SoulJemApp
+> **Aggiornamento rapido del solo plugin:** menu **PLUGIN → 🧩 UpGrade Plugin yt-dlp** → seleziona `SoulJem.YtdlpPlugin.dll` (ricarica a caldo senza riavvio).
 
-   download versione windows https://github.com/camperlingo/SoulJemPro/releases/download/v5.1/SoulJem_Pro_v5.1_Setup.exe
+## ✨ Novità v5.6
+* **YouTube Self-Healing:** gestione automatica `yt-dlp` + **Deno/Node** con SHA-256, boot offline-safe e rollback.
+* **Plugin Micro-DLL Hot-Swappable:** contratto `SoulJem.Ytdlp.Contracts` API v1 (`AssemblyLoadContext` collectible).
+* **FFmpeg 6.1.2 Portabile Cross-Distro:** `RUNPATH=$ORIGIN` con solo 10 dipendenze universali (.deb da 54 MB).
+* **MPVLite Nativo, SYLT HD, Sblocco M-Live, Pitch Live, Studio Downloader HQ** (`MP3/M4A/FLAC/WAV`).
+
+## 📦 Installazione Linux
+```bash
+sudo apt update && sudo apt install ./souljem-pro_5.6_amd64.deb
+```

@@ -4,18 +4,34 @@
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\souljem-icon.ico</ApplicationIcon>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    
+
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
-    
+
     <FFmpegTarget Condition="'$(FFmpegTarget)' == ''">6</FFmpegTarget>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Contracts/**;ExternalPlugins/**;Tests/**</DefaultItemExcludes>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="Contracts/**;ExternalPlugins/**;Tests/**" />
+    <EmbeddedResource Remove="Contracts/**;ExternalPlugins/**;Tests/**" />
+    <None Remove="Contracts/**;ExternalPlugins/**;Tests/**" />
+  </ItemGroup>
 
   <ItemGroup>
     <Folder Include="Models\" />
     <AvaloniaResource Include="Assets\**" />
+  </ItemGroup>
+
+    <ItemGroup>
+    <InternalsVisibleTo Include="SoulJem.Ytdlp.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="Contracts\SoulJem.Ytdlp.Contracts\SoulJem.Ytdlp.Contracts.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -4,6 +4,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using SoulJemApp.Models;
+using SoulJemApp.Plugins;
 using System;
 using System.IO;
 
@@ -11,54 +12,83 @@ namespace SoulJemApp.Views
 {
     public partial class AddSingerWindow : Window
     {
+        private readonly YtdlpPluginProxy? _ytdlpProxy;
+        private readonly MainWindow? _mainWindow;
         private SingerItem? _editingSinger = null;
+        private bool _isClosed;
 
+        // Costruttore designer (non istanzia plugin reali)
         public AddSingerWindow()
         {
             InitializeComponent();
         }
 
-        // COSTRUTTORE MIGLIORATO: Ora accetta anche il titolo noto (es. dalla Omnibar!)
-        public AddSingerWindow(string filePath, string knownTitle = "") : this()
+        public AddSingerWindow(string filePath, YtdlpPluginProxy ytdlpProxy, MainWindow? mainWindow = null, string knownTitle = "") : this()
         {
+            _ytdlpProxy = ytdlpProxy ?? throw new ArgumentNullException(nameof(ytdlpProxy));
+            _mainWindow = mainWindow;
+
             var pathInput = this.FindControl<TextBox>("PathInput");
             var titleInput = this.FindControl<TextBox>("SongTitleInput");
 
             if (pathInput != null && !string.IsNullOrEmpty(filePath))
             {
                 pathInput.Text = filePath;
-                
+
                 if (titleInput != null)
                 {
-                    if (!string.IsNullOrEmpty(knownTitle)) {
-                        titleInput.Text = knownTitle; // Se l'app sa il titolo, lo scrive!
+                    if (!string.IsNullOrEmpty(knownTitle))
+                    {
+                        titleInput.Text = knownTitle;
                     }
-                    else if (filePath.StartsWith("http")) {
+                    else if (filePath.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                    {
                         titleInput.Text = "Video Web (Scrivi qui il Titolo!)";
                     }
-                    else {
-                        titleInput.Text = Path.GetFileNameWithoutExtension(filePath); 
+                    else
+                    {
+                        titleInput.Text = Path.GetFileNameWithoutExtension(filePath);
                     }
                 }
             }
         }
 
-        public AddSingerWindow(SingerItem singerToEdit) : this()
+        public AddSingerWindow(SingerItem singerToEdit, YtdlpPluginProxy ytdlpProxy, MainWindow? mainWindow = null) : this()
         {
-            _editingSinger = singerToEdit;
-            
+            _editingSinger = singerToEdit ?? throw new ArgumentNullException(nameof(singerToEdit));
+            _ytdlpProxy = ytdlpProxy ?? throw new ArgumentNullException(nameof(ytdlpProxy));
+            _mainWindow = mainWindow;
+
             var nameInput = this.FindControl<TextBox>("SingerNameInput");
             var titleInput = this.FindControl<TextBox>("SongTitleInput");
             var pathInput = this.FindControl<TextBox>("PathInput");
             var pitchSlider = this.FindControl<Slider>("PitchSlider");
 
             if (nameInput != null) nameInput.Text = singerToEdit.Name;
-            if (titleInput != null) titleInput.Text = singerToEdit.SongTitle; 
+            if (titleInput != null) titleInput.Text = singerToEdit.SongTitle;
             if (pathInput != null) pathInput.Text = singerToEdit.SongPath;
             if (pitchSlider != null) pitchSlider.Value = singerToEdit.Pitch;
         }
 
-        // --- IL NUOVO TASTO WWW ---
+        protected override void OnClosed(EventArgs e)
+        {
+            _isClosed = true;
+            base.OnClosed(e);
+        }
+
+        private MainWindow? ResolveMainWindow()
+        {
+            if (_mainWindow is not null)
+                return _mainWindow;
+
+            if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop &&
+                desktop.MainWindow is MainWindow mw)
+            {
+                return mw;
+            }
+            return null;
+        }
+
         public void OnSearchWebClick(object sender, RoutedEventArgs e)
         {
             var titleInput = this.FindControl<TextBox>("SongTitleInput");
@@ -66,25 +96,24 @@ namespace SoulJemApp.Views
 
             if (string.IsNullOrEmpty(query) || query == "Video Web (Scrivi qui il Titolo!)") return;
 
-            if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop && desktop.MainWindow is MainWindow mainWin)
+            var proxy = _ytdlpProxy ?? ResolveMainWindow()?.YtdlpProxy;
+            if (proxy is null) return;
+
+            string finalQuery = "karaoke " + query;
+
+            var searchWin = new YouTubeSearchWindow(finalQuery, "ytsearch", proxy, false, (selectedUrl) =>
             {
-                // Aggiunge in automatico "karaoke" davanti alla richiesta del cliente!
-                string finalQuery = "karaoke " + query;
-                
-                // Apre la finestra di ricerca e INIETTA il risultato direttamente in questo popup!
-                var searchWin = new YouTubeSearchWindow(finalQuery, "ytsearch", mainWin._ytdlpEngine, false, (selectedUrl) => 
+                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
                 {
-                    Avalonia.Threading.Dispatcher.UIThread.Post(() => 
+                    if (_isClosed) return;
+                    var pathInput = this.FindControl<TextBox>("PathInput");
+                    if (pathInput != null && !string.IsNullOrEmpty(selectedUrl))
                     {
-                        var pathInput = this.FindControl<TextBox>("PathInput");
-                        if (pathInput != null && !string.IsNullOrEmpty(selectedUrl)) 
-                        {
-                            pathInput.Text = selectedUrl;
-                        }
-                    });
+                        pathInput.Text = selectedUrl;
+                    }
                 });
-                searchWin.Show();
-            }
+            });
+            searchWin.Show();
         }
 
         public async void OnBrowseClick(object sender, RoutedEventArgs e)
@@ -116,49 +145,42 @@ namespace SoulJemApp.Views
         private void OnAddToPlaylist(object sender, RoutedEventArgs e)
         {
             var nameInput = this.FindControl<TextBox>("SingerNameInput")?.Text ?? "Anonimo";
-            var pathInput = this.FindControl<TextBox>("PathInput")?.Text ?? "";
+            var pathInput = this.FindControl<TextBox>("PathInput")?.Text?.Trim() ?? "";
             var titleInput = this.FindControl<TextBox>("SongTitleInput")?.Text?.Trim() ?? "";
             var pitchSlider = this.FindControl<Slider>("PitchSlider");
-            
+
             int pitch = pitchSlider != null ? (int)pitchSlider.Value : 0;
-            
+
             string title = titleInput;
-            if (string.IsNullOrEmpty(title)) 
+            if (string.IsNullOrEmpty(title))
             {
-                title = pathInput.StartsWith("http") ? "URL Web Sconosciuto" : Path.GetFileNameWithoutExtension(pathInput);
+                title = pathInput.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                    ? "URL Web Sconosciuto"
+                    : Path.GetFileNameWithoutExtension(pathInput);
             }
 
-            // SE STIAMO MODIFICANDO: aggiorna i dati vecchi e RILANCIA IL DOWNLOAD
+            var mainWin = ResolveMainWindow();
+
             if (_editingSinger != null)
             {
-                bool pathChanged = _editingSinger.SongPath != pathInput;
+                bool pathChanged = !string.Equals(_editingSinger.SongPath, pathInput, StringComparison.Ordinal);
                 bool pitchChanged = _editingSinger.Pitch != pitch;
-                bool wasWaiting = _editingSinger.Status.Contains("CERCARE") || _editingSinger.Status.Contains("ATTESA");
+                bool wasWaiting = _editingSinger.Status.Contains("CERCARE") ||
+                                  _editingSinger.Status.Contains("ATTESA") ||
+                                  _editingSinger.Status.Contains("ERRORE");
 
                 _editingSinger.Name = nameInput;
                 _editingSinger.SongPath = pathInput;
-                _editingSinger.SongTitle = title; 
+                _editingSinger.SongTitle = title;
                 _editingSinger.Pitch = pitch;
-                
-                // Se abbiamo incollato un link nuovo o cambiato il pitch, riavviamo la procedura!
-                if (pathChanged || pitchChanged || (wasWaiting && pathInput.StartsWith("http")))
+
+                if (pathChanged || pitchChanged || (wasWaiting && pathInput.StartsWith("http", StringComparison.OrdinalIgnoreCase)))
                 {
                     _editingSinger.Status = "DA ELABORARE";
-                    
-                    if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop && desktop.MainWindow is MainWindow mainWin)
-                    {
+                    if (mainWin != null)
                         _ = mainWin.ProcessSingerBackground(_editingSinger);
-                    }
                 }
-                else
-                {
-                    if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop && desktop.MainWindow is MainWindow mainWin)
-                    {
-                        var grid = mainWin.FindControl<DataGrid>("SingerGrid");
-                        if (grid != null) { grid.ItemsSource = null; grid.ItemsSource = mainWin.SingersQueue; }
-                    }
-                }
-                
+
                 Console.WriteLine($"[SISTEMA] Cantante '{nameInput}' aggiornato!");
             }
             else
@@ -167,13 +189,13 @@ namespace SoulJemApp.Views
                 {
                     Name = nameInput,
                     SongPath = pathInput,
-                    SongTitle = title, 
+                    SongTitle = title,
                     Pitch = pitch,
                     Status = "IN ATTESA",
                     ProgressValue = 0
                 };
 
-                if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop && desktop.MainWindow is MainWindow mainWin)
+                if (mainWin != null)
                 {
                     mainWin.SingersQueue.Add(newSinger);
                     Console.WriteLine($"[SISTEMA] Cantante '{nameInput}' aggiunto!");
@@ -187,39 +209,38 @@ namespace SoulJemApp.Views
         private void OnPianoBarInstant(object sender, RoutedEventArgs e)
         {
             var nameInput = this.FindControl<TextBox>("SingerNameInput")?.Text ?? "Piano Bar";
-            var pathInput = this.FindControl<TextBox>("PathInput")?.Text ?? "";
+            var pathInput = this.FindControl<TextBox>("PathInput")?.Text?.Trim() ?? "";
             var titleInput = this.FindControl<TextBox>("SongTitleInput")?.Text?.Trim() ?? "";
             var pitchSlider = this.FindControl<Slider>("PitchSlider");
-            
+
             int pitch = pitchSlider != null ? (int)pitchSlider.Value : 0;
             if (string.IsNullOrWhiteSpace(pathInput)) return;
 
             Console.WriteLine("[POPUP] Avvio PIANO BAR immediato! (Scavalco la coda)");
 
             string title = titleInput;
-            if (string.IsNullOrEmpty(title)) 
+            if (string.IsNullOrEmpty(title))
             {
-                title = pathInput.StartsWith("http") ? "Brano Web / Diretto" : Path.GetFileNameWithoutExtension(pathInput);
+                title = pathInput.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                    ? "Brano Web / Diretto"
+                    : Path.GetFileNameWithoutExtension(pathInput);
             }
 
-            if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop && desktop.MainWindow is MainWindow mainWin)
+            var mainWin = ResolveMainWindow();
+            if (mainWin != null)
             {
-                var instantSinger = new SingerItem 
-                { 
-                    Name = nameInput, 
-                    SongTitle = title, 
-                    SongPath = pathInput, 
+                var instantSinger = new SingerItem
+                {
+                    Name = nameInput,
+                    SongTitle = title,
+                    SongPath = pathInput,
                     Pitch = pitch,
-                    Status = "PRONTA",
-                    ProgressColor = Avalonia.Media.Brushes.LimeGreen,
-                    ProgressValue = 100
+                    Status = "IN ATTESA",
+                    ProgressValue = 0
                 };
 
-                mainWin.SingersQueue.Insert(0, instantSinger);
-                var grid = mainWin.FindControl<DataGrid>("SingerGrid");
-                if (grid != null) grid.SelectedItem = instantSinger;
-
-                mainWin.OnAvviaBranoClick(this, new RoutedEventArgs());
+                // Il lifetime del job appartiene a MainWindow, non a questa finestra (LIFE-01 / C09)
+                _ = mainWin.StartPianoBarInstantAsync(instantSinger);
             }
 
             this.Close();

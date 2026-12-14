@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using SoulJemApp.Plugins;
 using System.Collections.ObjectModel;
 using System.IO;
 using System;
@@ -13,8 +14,6 @@ namespace SoulJemApp.Views
         public string SingerName { get; set; } = "";
         public string SongTitle { get; set; } = "";
         public string SongPath { get; set; } = "";
-        
-        // LA NOSTRA MAGIA DELLE 8 ORE:
         public DateTime DateAdded { get; set; } = DateTime.Now;
     }
 
@@ -22,17 +21,19 @@ namespace SoulJemApp.Views
     {
         public ObservableCollection<HistoryItem>? HistoryList { get; set; }
         private MainWindow? _mainWindow;
+        private YtdlpPluginProxy? _ytdlpProxy;
 
         public HistoryWindow()
         {
             InitializeComponent();
         }
 
-        public HistoryWindow(ObservableCollection<HistoryItem> history, MainWindow mainWin) : this()
+        public HistoryWindow(ObservableCollection<HistoryItem> history, MainWindow mainWin, YtdlpPluginProxy? ytdlpProxy = null) : this()
         {
             HistoryList = history;
             _mainWindow = mainWin;
-            
+            _ytdlpProxy = ytdlpProxy ?? mainWin.YtdlpProxy;
+
             var grid = this.FindControl<DataGrid>("HistoryGrid");
             if (grid != null) grid.ItemsSource = HistoryList;
         }
@@ -49,18 +50,16 @@ namespace SoulJemApp.Views
 
         private void CloseButton_Click(object? sender, RoutedEventArgs e) => this.Close();
 
-        // 1. DOPPIO CLIC: Riapre il Popup Cantante con quella base!
         public void OnHistoryDoubleTapped(object sender, Avalonia.Input.TappedEventArgs e)
         {
             var grid = sender as DataGrid;
-            if (grid?.SelectedItem is HistoryItem selected)
+            if (grid?.SelectedItem is HistoryItem selected && _ytdlpProxy is not null)
             {
-                var addWin = new AddSingerWindow(selected.SongPath);
+                var addWin = new AddSingerWindow(selected.SongPath, _ytdlpProxy, _mainWindow);
                 addWin.ShowDialog(this);
             }
         }
 
-        // 2. TASTO DESTRO: Salva la base dove vuoi (Es. su Pennetta USB)!
         public async void OnSaveBaseClick(object? sender, RoutedEventArgs e)
         {
             var grid = this.FindControl<DataGrid>("HistoryGrid");
@@ -74,7 +73,6 @@ namespace SoulJemApp.Views
 
                 if (file != null)
                 {
-                    // Copia fisicamente il file nella nuova destinazione!
                     File.Copy(selected.SongPath, file.Path.LocalPath, true);
                     Console.WriteLine($"[SISTEMA] Base esportata con successo: {file.Path.LocalPath}");
                 }

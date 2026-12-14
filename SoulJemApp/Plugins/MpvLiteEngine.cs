@@ -70,18 +70,7 @@ namespace SoulJemApp.Plugins
         // 🚀 IL COSTRUTTORE IBRIDO (La magia della portabilità)
         static MpvLiteEngine()
         {
-            string localPath = AppContext.BaseDirectory;
-            
-            if (Directory.GetFiles(localPath, "libavformat.so.*").Length > 0)
-            {
-                Console.WriteLine("[SISTEMA] Trovate librerie FFmpeg portatili. Avvio in modalità Standalone.");
-                ffmpeg.RootPath = localPath;
-            }
-            else
-            {
-                Console.WriteLine("[SISTEMA] Librerie locali assenti. Uso FFmpeg di sistema (Modalità Sviluppo/Laura).");
-                ffmpeg.RootPath = "/usr/lib/x86_64-linux-gnu";
-            }
+            SoulJemApp.Services.FfmpegPathResolver.ConfigureNativeLibraries();
         }
 
         public MpvLiteEngine()

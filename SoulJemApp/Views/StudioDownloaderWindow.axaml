@@ -3,6 +3,7 @@
         xmlns:plugins="clr-namespace:SoulJemApp.Plugins"
         xmlns:models="clr-namespace:SoulJemApp.Models"
         x:Class="SoulJemApp.Views.StudioDownloaderWindow"
+        Icon="avares://SoulJemApp/Assets/souljem-icon.png"
         Title="HQ Studio Downloader (Pro Edition)"
         Width="750" Height="620" WindowStartupLocation="CenterOwner"
         Background="#ECEFF1" Foreground="#333"
@@ -41,7 +42,7 @@
 
         <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="10" Margin="0,5">
             <TextBlock Text="Fmt:" FontWeight="Bold" VerticalAlignment="Center"/>
-            <ComboBox Name="FmtCombo" SelectedIndex="0" Width="80">
+            <ComboBox Name="FmtCombo" SelectedIndex="0" Width="80" SelectionChanged="OnFormatSelectionChanged">
                 <ComboBoxItem>mp3</ComboBoxItem>
                 <ComboBoxItem>m4a</ComboBoxItem>
                 <ComboBoxItem>flac</ComboBoxItem>
